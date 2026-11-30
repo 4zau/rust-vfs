@@ -158,3 +158,7 @@ fn read_member(bytes: &[u8], offset: usize) -> Result<(Option<Entry<'_>>, usize)
 
     Ok((Some(entry), next))
 }
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod tests;
