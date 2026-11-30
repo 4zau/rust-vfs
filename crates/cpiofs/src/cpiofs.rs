@@ -208,3 +208,7 @@ impl FileSystem for CpioFs {
         Ok(count)
     }
 }
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod tests;
