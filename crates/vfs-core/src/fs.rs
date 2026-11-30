@@ -133,3 +133,7 @@ pub trait FileSystem {
         Err(FsError::Unsupported)
     }
 }
+
+#[cfg(test)]
+#[path = "fs_tests.rs"]
+mod tests;

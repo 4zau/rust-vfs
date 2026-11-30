@@ -293,3 +293,7 @@ impl Vfs {
             .ok_or(VfsError::InvalidDescriptor)
     }
 }
+
+#[cfg(test)]
+#[path = "vfs_tests.rs"]
+mod tests;
