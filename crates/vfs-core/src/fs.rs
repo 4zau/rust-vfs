@@ -23,19 +23,25 @@ pub enum NodeKind {
 pub struct Metadata {
     pub kind: NodeKind,
     pub size: usize, // zero for directories, file size in bytes
-    /// unix file type and permission bits, as stored in CPIO newc.
+    /// Unix file type and permission bits, as stored in CPIO `newc`.
     pub mode: u32,
     pub uid: u32,
     pub gid: u32,
-    /// stored link count; hard links are not supported though.
+    /// Stored link count.
+    ///
+    /// Hard links are not supported though.
     pub nlink: u32,
-    /// seconds since the Unix epoch; no automatic clock updates either.
+    /// Seconds since the Unix epoch.
+    ///
+    /// No automatic clock updates either.
     pub mtime: u32,
 }
 
 impl Metadata {
-    /// returns metadata for an empty node owned by root, with mode 0644 or 0755.
-    /// the modification timestamp defaults to zero.
+    /// Returns metadata for an empty node owned by root, with mode `0644` or
+    /// `0755`.
+    ///
+    /// The modification timestamp defaults to zero.
     pub const fn new(kind: NodeKind) -> Self {
         Self {
             kind,
@@ -52,7 +58,9 @@ impl Metadata {
     }
 }
 
-/// Changes to stored metadata. A field set to `None` keeps its current value.
+/// Changes to stored metadata.
+///
+/// A field set to `None` keeps its current value.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MetadataUpdate {
     pub permissions: Option<u32>,
@@ -105,30 +113,37 @@ impl fmt::Display for FsError {
 impl core::error::Error for FsError {}
 
 pub trait FileSystem {
-    /// root has to be a directory
+    /// Root has to be a directory.
     fn root(&self) -> NodeId;
     fn lookup(&self, parent: NodeId, name: &str) -> Result<NodeId>;
     fn metadata(&self, node: NodeId) -> Result<Metadata>;
-    /// applies the supplied fields together, or leaves metadata unchanged on error.
+    /// Applies the supplied fields together, or leaves metadata unchanged on
+    /// error.
     fn set_metadata(&mut self, _node: NodeId, _update: MetadataUpdate) -> Result<()> {
         Err(FsError::Unsupported)
     }
-    /// lists entries in name order
+    /// Lists entries in name order.
     fn read_dir(&self, directory: NodeId) -> Result<Vec<DirEntry>>;
     fn create(&mut self, _parent: NodeId, _name: &str, _kind: NodeKind) -> Result<NodeId> {
         Err(FsError::Unsupported)
     }
-    /// returns bytes copied; reading at or beyond EOF returns zero
-    /// tries to fill the entire buffer, but may return fewer bytes if EOF is reached
+    /// Returns bytes copied.
+    ///
+    /// Reading at or beyond EOF returns zero. Tries to fill the entire buffer,
+    /// but may return fewer bytes if EOF is reached.
     fn read(&self, file: NodeId, offset: usize, buffer: &mut [u8]) -> Result<usize>;
-    /// extends with zeroes as needed, empty writes do not extend files
+    /// Extends with zeroes as needed.
+    ///
+    /// Empty writes do not extend files.
     fn write(&mut self, _file: NodeId, _offset: usize, _data: &[u8]) -> Result<usize> {
         Err(FsError::Unsupported)
     }
     fn truncate(&mut self, _file: NodeId, _length: usize) -> Result<()> {
         Err(FsError::Unsupported)
     }
-    /// removes files or empty directories; deleted IDs become invalid
+    /// Removes files or empty directories.
+    ///
+    /// Deleted IDs become invalid.
     fn remove(&mut self, _parent: NodeId, _name: &str) -> Result<()> {
         Err(FsError::Unsupported)
     }

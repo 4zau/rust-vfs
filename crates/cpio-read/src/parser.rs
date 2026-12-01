@@ -1,7 +1,9 @@
 use alloc::vec::Vec;
 use core::{fmt, ops::Range, str};
 
-/// An archive member. `mode` includes Unix file type and permission bits.
+/// An archive member.
+///
+/// `mode` includes Unix file type and permission bits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry<'a> {
     pub name: &'a str,
@@ -46,7 +48,9 @@ impl fmt::Display for ErrorKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Error {
     pub kind: ErrorKind,
-    /// Byte offset in the archive. For entry errors, this is the start of the header.
+    /// Byte offset in the archive.
+    ///
+    /// For entry errors, this is the start of the header.
     pub offset: usize,
 }
 

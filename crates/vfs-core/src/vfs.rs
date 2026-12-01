@@ -56,9 +56,11 @@ struct Path {
     directory: bool,
 }
 impl Path {
-    /// normalizes path before choosing a FS, but does not check that the path exists in the FS
-    /// requires an absolute path, and does not allow null bytes
-    /// rejects any .. component; repeated / and . are normalized
+    /// Normalizes path before choosing a FS, but does not check that the path
+    /// exists in the FS.
+    ///
+    /// Requires an absolute path, and does not allow null bytes. Rejects any `..`
+    /// component. Repeated `/` and `.` are normalized.
     fn parse(input: &str) -> Result<Self> {
         if !input.starts_with('/') || input.contains('\0') {
             return Err(VfsError::InvalidPath);
@@ -104,7 +106,7 @@ impl Vfs {
         Self::default()
     }
 
-    /// registers FS under prefix, which must be absolute
+    /// Registers FS under `prefix`, which must be absolute.
     pub fn register(&mut self, prefix: &str, fs: Box<dyn FileSystem>) -> Result<FsId> {
         let prefix = Path::parse(prefix)?.name;
 
@@ -132,7 +134,7 @@ impl Vfs {
         Ok(id)
     }
 
-    /// lists registered filesystems and their prefixes in registration order.
+    /// Lists registered filesystems and their prefixes in registration order.
     pub fn registered_prefixes(&self) -> impl Iterator<Item = (FsId, &str)> + '_ {
         self.registrations
             .iter()
@@ -154,7 +156,7 @@ impl Vfs {
             .ok_or(VfsError::UnknownFileSystem)
     }
 
-    /// finds the FS and node for the given normalized path
+    /// Finds the FS and node for the given normalized path.
     fn resolve(&self, path: &Path) -> Result<(FsId, &dyn FileSystem, NodeId)> {
         let path = path.name.as_str();
         // pick the longest prefix that matches the path, or / if none match
@@ -187,7 +189,7 @@ impl Vfs {
         Ok((*id, entry.fs.as_ref(), node))
     }
 
-    /// returns metadata for the given absolute path
+    /// Returns metadata for the given absolute path.
     pub fn metadata(&self, path: &str) -> Result<Metadata> {
         let path = Path::parse(path)?;
 
@@ -202,14 +204,14 @@ impl Vfs {
         Ok(metadata)
     }
 
-    /// lists the entries of a directory
+    /// Lists the entries of a directory.
     pub fn read_dir(&self, path: &str) -> Result<Vec<DirEntry>> {
         let path = Path::parse(path)?;
         let (_, fs, node) = self.resolve(&path)?;
         Ok(fs.read_dir(node)?)
     }
 
-    /// updates selected metadata fields for the given absolute path
+    /// Updates selected metadata fields for the given absolute path.
     pub fn set_metadata(&mut self, path: &str, update: MetadataUpdate) -> Result<()> {
         let path = Path::parse(path)?;
         let (fs_id, fs, node) = self.resolve(&path)?;
@@ -226,7 +228,8 @@ impl Vfs {
         Ok(())
     }
 
-    /// opens a regular file with an independent read position, initially equal to zero.
+    /// Opens a regular file with an independent read position, initially equal
+    /// to zero.
     pub fn open(&mut self, path: &str) -> Result<FileDescriptor> {
         let path = Path::parse(path)?;
         let (fs_id, fs, node) = self.resolve(&path)?;
@@ -258,7 +261,9 @@ impl Vfs {
         Ok(fd)
     }
 
-    /// reads from the current position. on error, the position remains unchanged.
+    /// Reads from the current position.
+    ///
+    /// On error, the position remains unchanged.
     pub fn read(&mut self, fd: FileDescriptor, buffer: &mut [u8]) -> Result<usize> {
         let file = self
             .open_files
@@ -285,7 +290,7 @@ impl Vfs {
         Ok(count)
     }
 
-    /// closes one open file.
+    /// Closes one open file.
     pub fn close(&mut self, fd: FileDescriptor) -> Result<()> {
         self.open_files
             .remove(&fd)

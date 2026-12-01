@@ -11,7 +11,7 @@ enum NodeData {
 }
 
 impl NodeData {
-    /// returns the node type
+    /// Returns the node type.
     fn kind(&self) -> NodeKind {
         match self {
             Self::File(_) => NodeKind::File,
@@ -26,7 +26,7 @@ pub struct MemFs {
 }
 
 impl MemFs {
-    /// creates an empty filesystem whose root directory has ID zero
+    /// Creates an empty filesystem whose root directory has ID zero.
     pub fn new() -> Self {
         let mut nodes = BTreeMap::new();
         nodes.insert(
@@ -64,7 +64,7 @@ impl MemFs {
         Ok(())
     }
 
-    /// returns the directory tree
+    /// Returns the directory tree.
     fn directory(&self, id: NodeId) -> Result<&BTreeMap<String, NodeId>> {
         match &self.nodes.get(&id).ok_or(FsError::NotFound)?.data {
             NodeData::Directory(entries) => Ok(entries),
@@ -72,7 +72,7 @@ impl MemFs {
         }
     }
 
-    /// returns writable file contents
+    /// Returns writable file contents.
     fn file_mut(&mut self, id: NodeId) -> Result<&mut Vec<u8>> {
         match &mut self.nodes.get_mut(&id).ok_or(FsError::NotFound)?.data {
             NodeData::File(bytes) => Ok(bytes),
@@ -81,7 +81,7 @@ impl MemFs {
     }
 }
 
-/// rejects empty names, dots, and names containing path separators or NUL
+/// Rejects empty names, dots, and names containing path separators or NUL.
 fn validate_name(name: &str) -> Result<()> {
     if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\0']) {
         Err(FsError::InvalidName)
@@ -90,7 +90,7 @@ fn validate_name(name: &str) -> Result<()> {
     }
 }
 
-/// ensures a byte vector can represent the requested length
+/// Ensures a byte vector can represent the requested length.
 fn validate_size(size: usize) -> Result<()> {
     if size > isize::MAX as usize {
         Err(FsError::SizeOverflow)
@@ -100,12 +100,12 @@ fn validate_size(size: usize) -> Result<()> {
 }
 
 impl FileSystem for MemFs {
-    /// returns the root directory ID
+    /// Returns the root directory ID.
     fn root(&self) -> NodeId {
         NodeId::new(0)
     }
 
-    /// finds a named child in an existing directory
+    /// Finds a named child in an existing directory.
     fn lookup(&self, parent: NodeId, name: &str) -> Result<NodeId> {
         validate_name(name)?;
         self.directory(parent)?
@@ -114,7 +114,9 @@ impl FileSystem for MemFs {
             .ok_or(FsError::NotFound)
     }
 
-    /// returns stored attributes and current byte length; directories have size zero
+    /// Returns stored attributes and current byte length.
+    ///
+    /// Directories have size zero.
     fn metadata(&self, node: NodeId) -> Result<Metadata> {
         let node = self.nodes.get(&node).ok_or(FsError::NotFound)?;
         Ok(Metadata {
@@ -131,7 +133,7 @@ impl FileSystem for MemFs {
         MemFs::set_metadata(self, node, update)
     }
 
-    /// lists children in name order
+    /// Lists children in name order.
     fn read_dir(&self, directory: NodeId) -> Result<Vec<DirEntry>> {
         self.directory(directory)?
             .iter()
@@ -145,7 +147,7 @@ impl FileSystem for MemFs {
             .collect()
     }
 
-    /// creates an empty child with a fresh ID, rejecting duplicate names
+    /// Creates an empty child with a fresh ID, rejecting duplicate names.
     fn create(&mut self, parent: NodeId, name: &str, kind: NodeKind) -> Result<NodeId> {
         validate_name(name)?;
 
@@ -180,8 +182,9 @@ impl FileSystem for MemFs {
         Ok(id)
     }
 
-    /// copies available bytes into the buffer
-    /// reading at or beyond EOF returns zero, including oversized offsets
+    /// Copies available bytes into the buffer.
+    ///
+    /// Reading at or beyond EOF returns zero, including oversized offsets.
     fn read(&self, file: NodeId, offset: usize, buffer: &mut [u8]) -> Result<usize> {
         let bytes = match &self.nodes.get(&file).ok_or(FsError::NotFound)?.data {
             NodeData::File(bytes) => bytes,
@@ -196,7 +199,7 @@ impl FileSystem for MemFs {
         Ok(count)
     }
 
-    /// writes bytes at an offset, extending with zeros when needed
+    /// Writes bytes at an offset, extending with zeros when needed.
     fn write(&mut self, file: NodeId, offset: usize, data: &[u8]) -> Result<usize> {
         let bytes = self.file_mut(file)?;
 
@@ -216,7 +219,7 @@ impl FileSystem for MemFs {
         Ok(data.len())
     }
 
-    /// resizes a file, discarding its tail or filling new bytes with zeros
+    /// Resizes a file, discarding its tail or filling new bytes with zeros.
     fn truncate(&mut self, file: NodeId, length: usize) -> Result<()> {
         let bytes = self.file_mut(file)?;
         validate_size(length)?;
@@ -224,7 +227,7 @@ impl FileSystem for MemFs {
         Ok(())
     }
 
-    /// deletes a file or empty directory and invalidates its ID permanently
+    /// Deletes a file or empty directory and invalidates its ID permanently.
     fn remove(&mut self, parent: NodeId, name: &str) -> Result<()> {
         let id = self.lookup(parent, name)?;
         if matches!(self.nodes.get(&id).ok_or(FsError::NotFound)?,
