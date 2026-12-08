@@ -326,10 +326,6 @@ impl Vfs {
 
         let metadata = fs.metadata(file.node)?;
 
-        if metadata.kind != NodeKind::File {
-            return Err(FsError::IsDirectory.into());
-        }
-
         // weird stuff because OpenFile offset is unsigned
         let base = match whence {
             SeekFrom::Start => 0i128,

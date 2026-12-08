@@ -110,7 +110,10 @@ impl FileSystem for MockFs {
 fn vfs_error_display_and_from_fs_error() {
     let cases = [
         (VfsError::InvalidPath, "invalid absolute path"),
-        (VfsError::PrefixAlreadyRegistered, "prefix already registered"),
+        (
+            VfsError::PrefixAlreadyRegistered,
+            "prefix already registered",
+        ),
         (VfsError::UnknownFileSystem, "unknown filesystem"),
         (VfsError::IdentifierExhausted, "VFS handles exhausted"),
         (VfsError::InvalidDescriptor, "invalid file descriptor"),
@@ -134,7 +137,9 @@ fn vfs_error_display_and_from_fs_error() {
 
 #[test]
 fn path_parse_normalizes_and_validates_paths() {
-    for invalid in ["", "relative", "a/b", "/\0", "/a\0b", "/..", "/a/../b", "/a/.."] {
+    for invalid in [
+        "", "relative", "a/b", "/\0", "/a\0b", "/..", "/a/../b", "/a/..",
+    ] {
         assert_eq!(Path::parse(invalid).err(), Some(VfsError::InvalidPath));
     }
 
@@ -245,7 +250,10 @@ fn open_rejects_exhausted_fds_and_bad_descriptors() {
 
     let invalid = FileDescriptor(123);
     let mut buf = [0u8; 4];
-    assert_eq!(vfs.read(invalid, &mut buf), Err(VfsError::InvalidDescriptor));
+    assert_eq!(
+        vfs.read(invalid, &mut buf),
+        Err(VfsError::InvalidDescriptor)
+    );
     assert_eq!(vfs.close(invalid), Err(VfsError::InvalidDescriptor));
 }
 
@@ -263,10 +271,7 @@ fn read_preserves_offset_on_backend_errors_and_overflow() {
     assert_eq!(&buf[..2], b"01");
 
     read_override.set(Some(Ok(5)));
-    assert_eq!(
-        vfs.read(fd, &mut buf),
-        Err(VfsError::InvalidBackendResult)
-    );
+    assert_eq!(vfs.read(fd, &mut buf), Err(VfsError::InvalidBackendResult));
 
     read_override.set(Some(Err(FsError::Unsupported)));
     assert_eq!(
