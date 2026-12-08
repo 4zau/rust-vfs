@@ -15,6 +15,18 @@ struct OpenFile {
     offset: usize,
 }
 
+/// Position from which to calculate the new file offset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeekFrom {
+    /// Seek from the beginning of the file.
+    Start,
+    /// Seek relative to the current position.
+    Current,
+
+    /// Seek relative to the end of the file.
+    End,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VfsError {
     InvalidPath,
@@ -25,6 +37,7 @@ pub enum VfsError {
     Busy,
     InvalidBackendResult,
     Fs(FsError),
+    InvalidSeek,
 }
 
 impl From<FsError> for VfsError {
@@ -44,6 +57,7 @@ impl core::fmt::Display for VfsError {
             Self::Busy => f.write_str("filesystem has open files"),
             Self::InvalidBackendResult => f.write_str("filesystem returned an invalid byte count"),
             Self::Fs(error) => error.fmt(f),
+            Self::InvalidSeek => f.write_str("invalid seek"),
         }
     }
 }
@@ -296,6 +310,44 @@ impl Vfs {
             .remove(&fd)
             .map(|_| ())
             .ok_or(VfsError::InvalidDescriptor)
+    }
+
+    pub fn lseek(&mut self, fd: FileDescriptor, offset: isize, whence: SeekFrom) -> Result<usize> {
+        let file = self
+            .open_files
+            .get_mut(&fd)
+            .ok_or(VfsError::InvalidDescriptor)?;
+
+        let fs = &self
+            .registrations
+            .get(&file.fs_id)
+            .ok_or(VfsError::UnknownFileSystem)?
+            .fs;
+
+        let metadata = fs.metadata(file.node)?;
+
+        if metadata.kind != NodeKind::File {
+            return Err(FsError::IsDirectory.into());
+        }
+
+        // weird stuff because OpenFile offset is unsigned
+        let base = match whence {
+            SeekFrom::Start => 0i128,
+            SeekFrom::Current => file.offset as i128,
+            SeekFrom::End => metadata.size as i128,
+        };
+
+        let new_offset = base + offset as i128;
+
+        if new_offset < 0 || new_offset > usize::MAX as i128 {
+            return Err(VfsError::InvalidSeek);
+        }
+
+        let new_offset = new_offset as usize;
+
+        file.offset = new_offset;
+
+        Ok(new_offset)
     }
 }
 
