@@ -1,6 +1,5 @@
 use memfs::MemFs;
-use vfs_core::{FileSystem, FsError, MetadataUpdate, NodeKind, Vfs, VfsError};
-
+use vfs_core::{FileSystem, FsError, MetadataUpdate, NodeKind, SeekFrom, Vfs, VfsError};
 fn filesystem(name: &str, size: usize) -> MemFs {
     let mut fs = MemFs::new();
     let node = fs.create(fs.root(), name, NodeKind::File).unwrap();
@@ -292,5 +291,134 @@ fn navigates_registered_prefixes_without_a_root_filesystem() {
     assert_eq!(
         vfs.read_dir("/data/cache"),
         Err(VfsError::Fs(FsError::NotFound))
+    );
+}
+
+#[test]
+fn seek_from_start() {
+    let mut fs = MemFs::new();
+
+    let node = fs.create(fs.root(), "file", NodeKind::File).unwrap();
+
+    fs.write(node, 0, b"Hello World!").unwrap();
+    let mut vfs = Vfs::new();
+
+    vfs.register("/data", Box::new(fs)).unwrap();
+
+    let fd = vfs.open("/data/file").unwrap();
+
+    assert_eq!(vfs.lseek(fd, 6, SeekFrom::Start), Ok(6));
+
+    let mut buffer = [0; 5];
+
+    assert_eq!(vfs.read(fd, &mut buffer), Ok(5));
+    assert_eq!(&buffer, b"World");
+
+    vfs.close(fd).unwrap();
+}
+
+#[test]
+fn seek_from_current() {
+    let mut fs = MemFs::new();
+
+    let node = fs.create(fs.root(), "file", NodeKind::File).unwrap();
+
+    fs.write(node, 0, b"Hello World!").unwrap();
+
+    let mut vfs = Vfs::new();
+
+    vfs.register("/data", Box::new(fs)).unwrap();
+
+    let fd = vfs.open("/data/file").unwrap();
+
+    let mut buffer = [0; 5];
+
+    assert_eq!(vfs.read(fd, &mut buffer), Ok(5));
+
+    assert_eq!(vfs.lseek(fd, 1, SeekFrom::Current), Ok(6));
+
+    let mut buffer = [0; 5];
+
+    assert_eq!(vfs.read(fd, &mut buffer), Ok(5));
+    assert_eq!(&buffer, b"World");
+
+    vfs.close(fd).unwrap();
+}
+
+#[test]
+fn seek_from_end() {
+    let mut fs = MemFs::new();
+
+    let node = fs.create(fs.root(), "file", NodeKind::File).unwrap();
+
+    fs.write(node, 0, b"Hello World!").unwrap();
+
+    let mut vfs = Vfs::new();
+
+    vfs.register("/data", Box::new(fs)).unwrap();
+
+    let fd = vfs.open("/data/file").unwrap();
+
+    assert_eq!(vfs.lseek(fd, -2, SeekFrom::End), Ok(10));
+
+    let mut buffer = [0; 2];
+
+    assert_eq!(vfs.read(fd, &mut buffer), Ok(2));
+    assert_eq!(&buffer, b"d!");
+
+    assert_eq!(vfs.lseek(fd, 10, SeekFrom::End), Ok(22));
+
+    assert_eq!(vfs.read(fd, &mut buffer), Ok(0));
+    assert_eq!(&buffer, b"d!");
+
+    vfs.close(fd).unwrap();
+}
+
+#[test]
+fn seek_rejects_negative_offset() {
+    let mut fs = MemFs::new();
+
+    let node = fs.create(fs.root(), "file", NodeKind::File).unwrap();
+
+    fs.write(node, 0, b"Hello").unwrap();
+
+    let mut vfs = Vfs::new();
+
+    vfs.register("/data", Box::new(fs)).unwrap();
+
+    let fd = vfs.open("/data/file").unwrap();
+
+    // assert_eq!(
+    //     vfs.read_dir("/data/cache"),
+    //     Err(VfsError::Fs(FsError::NotFound))
+    // );
+
+    assert_eq!(
+        vfs.lseek(fd, -1, SeekFrom::Current),
+        Err(VfsError::InvalidSeek)
+    );
+
+    assert_eq!(vfs.lseek(fd, 0, SeekFrom::Start), Ok(0));
+}
+
+#[test]
+fn seek_rejects_large_offset() {
+    let mut fs = MemFs::new();
+
+    let node = fs.create(fs.root(), "file", NodeKind::File).unwrap();
+
+    fs.write(node, 0, b"Hello").unwrap();
+
+    let mut vfs = Vfs::new();
+
+    vfs.register("/data", Box::new(fs)).unwrap();
+
+    let fd = vfs.open("/data/file").unwrap();
+
+    vfs.lseek(fd, isize::MAX, SeekFrom::Start).unwrap();
+    vfs.lseek(fd, isize::MAX, SeekFrom::Current).unwrap();
+    assert_eq!(
+        vfs.lseek(fd, 2, SeekFrom::Current),
+        Err(VfsError::InvalidSeek)
     );
 }

@@ -196,7 +196,11 @@ fn directory_normalization_conflicts_and_special_modes() {
         Some(ArchiveError::DuplicatePath("./".into()))
     );
     assert_eq!(
-        CpioFs::from_bytes(make_archive(&[("sub", DIR, 2, b""), ("./sub/.", DIR, 2, b"")])).err(),
+        CpioFs::from_bytes(make_archive(&[
+            ("sub", DIR, 2, b""),
+            ("./sub/.", DIR, 2, b"")
+        ]))
+        .err(),
         Some(ArchiveError::DuplicatePath("./sub/.".into()))
     );
 
@@ -209,7 +213,11 @@ fn directory_normalization_conflicts_and_special_modes() {
         Some(ArchiveError::PathConflict("a".into()))
     );
     assert_eq!(
-        CpioFs::from_bytes(make_archive(&[("a", FILE, 1, b""), ("a/b/c", FILE, 1, b"")])).err(),
+        CpioFs::from_bytes(make_archive(&[
+            ("a", FILE, 1, b""),
+            ("a/b/c", FILE, 1, b"")
+        ]))
+        .err(),
         Some(ArchiveError::PathConflict("a/b/c".into()))
     );
 
