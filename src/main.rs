@@ -61,13 +61,81 @@ fn to_vfs_path(cwd: &str, input: &str) -> String {
     path
 }
 
+fn register_cpio(
+    vfs: &mut Vfs,
+    prefix: &str,
+    archive_bytes: Vec<u8>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    vfs.register(prefix, Box::new(CpioFs::from_bytes(archive_bytes)?))?;
+    Ok(())
+}
+
 fn setup_vfs(archive_bytes: Vec<u8>) -> Result<Vfs, Box<dyn std::error::Error>> {
     let mut vfs = Vfs::new();
-
-    let cpio_fs = CpioFs::from_bytes(archive_bytes)?;
-    vfs.register("/", Box::new(cpio_fs))?;
-
+    register_cpio(&mut vfs, "/", archive_bytes)?;
     Ok(vfs)
+}
+
+fn unquote_path(path: &str) -> &str {
+    for quote in ['"', '\''] {
+        if let Some(inner) = path
+            .strip_prefix(quote)
+            .and_then(|path| path.strip_suffix(quote))
+        {
+            return inner;
+        }
+    }
+    path
+}
+
+fn mount_arguments(input: &str) -> Option<(&str, &str)> {
+    let (source, rest) =
+        if let Some(quote) = input.chars().next().filter(|c| matches!(c, '"' | '\'')) {
+            let (source, rest) = input[1..].split_once(quote)?;
+            if !rest.starts_with(char::is_whitespace) {
+                return None;
+            }
+            (source, rest)
+        } else {
+            input.split_once(char::is_whitespace)?
+        };
+
+    let target = unquote_path(rest.trim());
+    (!source.is_empty() && !target.is_empty()).then_some((source, target))
+}
+
+fn mount_archive(
+    vfs: &mut Vfs,
+    source: &str,
+    target: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if !target.starts_with('/') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "mount point must be an absolute VFS path",
+        )
+        .into());
+    }
+    let target = to_vfs_path("/", target);
+    register_cpio(vfs, &target, fs::read(source)?)
+}
+
+fn unmount_archive(
+    vfs: &mut Vfs,
+    cwd: &str,
+    target: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let target = to_vfs_path(cwd, target);
+    let prefix = target.trim_end_matches('/');
+    if prefix.is_empty() {
+        return Err(io::Error::other("cannot unmount the root filesystem").into());
+    }
+    let id = vfs
+        .registered_prefixes()
+        .find_map(|(id, registered)| (registered == prefix).then_some(id))
+        .ok_or_else(|| io::Error::other("not a mount point"))?;
+    vfs.unregister(id)?;
+    Ok(())
 }
 
 fn run_shell(mut vfs: Vfs, archive_mounted: bool) -> Result<(), Box<dyn std::error::Error>> {
@@ -100,7 +168,7 @@ fn run_shell(mut vfs: Vfs, archive_mounted: bool) -> Result<(), Box<dyn std::err
             Some((c, a)) => (c.trim(), a.trim()),
             None => (line, ""),
         };
-        if matches!(cmd, "cd" | "ls" | "cat" | "stat") && arg.contains('\0') {
+        if matches!(cmd, "cd" | "ls" | "cat" | "stat" | "mount" | "unmount") && arg.contains('\0') {
             eprintln!("{cmd}: invalid path");
             continue;
         }
@@ -108,14 +176,46 @@ fn run_shell(mut vfs: Vfs, archive_mounted: bool) -> Result<(), Box<dyn std::err
         match cmd {
             "help" => {
                 println!("Команды шелла:");
-                println!("  mounts         - показать смонтированные точки VFS");
-                println!("  ls [путь]      - список файлов в каталоге");
-                println!("  cd <путь>      - сменить текущий каталог");
-                println!("  pwd            - показать текущий путь");
-                println!("  cat <файл>     - вывести содержимое файла");
-                println!("  stat <путь>    - показать метаданные файла/папки");
-                println!("  clear          - очистить экран");
-                println!("  exit / quit    - выйти из shell");
+                for (usage, description) in [
+                    ("mount <архив.cpio> /точка", "подключить CPIO-архив"),
+                    ("unmount <точка>", "отключить архив"),
+                    ("mounts", "показать смонтированные точки VFS"),
+                    ("ls [путь]", "список файлов в каталоге"),
+                    ("cd <путь>", "сменить текущий каталог"),
+                    ("pwd", "показать текущий путь"),
+                    ("cat <файл>", "вывести содержимое файла"),
+                    ("stat <путь>", "показать метаданные файла/папки"),
+                    ("clear", "очистить экран"),
+                    ("exit / quit", "выйти из shell"),
+                ] {
+                    println!("  {usage:<26} - {description}");
+                }
+            }
+
+            "mount" => {
+                let Some((source, target)) = mount_arguments(arg) else {
+                    eprintln!("Использование: mount <архив.cpio> /точка");
+                    continue;
+                };
+                if let Err(e) = mount_archive(&mut vfs, source, target) {
+                    eprintln!("mount: {source} -> {target}: {e}");
+                }
+            }
+
+            "unmount" => {
+                let target = unquote_path(arg);
+                if target.is_empty() {
+                    eprintln!("Использование: unmount <точка>");
+                    continue;
+                }
+                if let Err(e) = unmount_archive(&mut vfs, &cwd, target) {
+                    eprintln!("unmount: {target}: {e}");
+                } else if !vfs
+                    .metadata(&cwd)
+                    .is_ok_and(|meta| meta.kind == NodeKind::Directory)
+                {
+                    cwd = "/".to_owned();
+                }
             }
 
             "mounts" => {
@@ -154,12 +254,11 @@ fn run_shell(mut vfs: Vfs, archive_mounted: bool) -> Result<(), Box<dyn std::err
                     Ok(entries) => {
                         let mut names: BTreeSet<&str> =
                             entries.iter().map(|entry| entry.name.as_str()).collect();
-                        if target == "/" {
-                            names.extend(vfs.registered_prefixes().filter_map(|(_, prefix)| {
-                                let name = prefix.strip_prefix('/')?;
-                                (!name.is_empty() && !name.contains('/')).then_some(name)
-                            }));
-                        }
+                        let parent = target.trim_end_matches('/');
+                        names.extend(vfs.registered_prefixes().filter_map(|(_, prefix)| {
+                            let name = prefix.strip_prefix(parent)?.strip_prefix('/')?;
+                            (!name.is_empty() && !name.contains('/')).then_some(name)
+                        }));
                         if names.is_empty() {
                             println!("(пустой каталог)");
                         }

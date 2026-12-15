@@ -21,4 +21,4 @@ cargo run -- shell sample.cpio
 cargo test --workspace
 ```
 
-В оболочке доступны `ls`, `cd`, `cat`, `stat` и `mounts`. Полный список команд показывает `help`.
+Полный список команд показывает `help`.
