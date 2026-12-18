@@ -1,0 +1,11 @@
+[package]
+name = "vfs-fuse"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+vfs-core = { path = "../vfs-core" }
+cpiofs = { path = "../cpiofs" }
+memfs = { path = "../memfs" }
+fuser = "0.14"
+libc = "0.2"
