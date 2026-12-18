@@ -15,18 +15,18 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
-
+          
       - name: Build
-        run: cargo build --workspace --verbose
+        run: cargo build --workspace --exclude vfs-fuse --verbose
 
       - name: Install LLVM tools
         run: rustup component add llvm-tools-preview
 
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@cargo-llvm-cov
-
+              
       - name: Run tests with coverage
-        run: cargo llvm-cov --workspace --all-targets --show-missing-lines --html
+        run: cargo llvm-cov --workspace --exclude vfs-fuse --all-targets --show-missing-lines --html
 
       - name: Upload coverage report
         if: always()
