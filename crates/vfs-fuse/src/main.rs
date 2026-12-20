@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::env;
 use std::ffi::OsStr;
 use std::fs;
@@ -13,7 +13,8 @@ use fuser::{
     ReplyOpen, Request,
 };
 use libc::{EIO, ENOENT, ENOSYS};
-use vfs_core::{Metadata, NodeKind, SeekFrom, Vfs, VfsError};
+use memfs::MemFs;
+use vfs_core::{FileSystem, Metadata, NodeKind, SeekFrom, Vfs, VfsError};
 
 const TTL: Duration = Duration::from_secs(1);
 
@@ -249,18 +250,43 @@ impl Filesystem for VfsFuseAdapter {
             }
         };
 
-        let entries = {
+        // Collect entries from the underlying FS and merge direct child mount prefixes (e.g. "/cpio")
+        let merged_entries: BTreeMap<String, FileType> = {
             let vfs = self.vfs.lock().unwrap();
-            match vfs.read_dir(&dir_path) {
+            let entries = match vfs.read_dir(&dir_path) {
                 Ok(list) => list,
                 Err(e) => {
                     reply.error(Self::map_err(e));
                     return;
                 }
+            };
+
+            let mut map = BTreeMap::new();
+            for entry in entries {
+                let kind = match entry.kind {
+                    NodeKind::File => FileType::RegularFile,
+                    NodeKind::Directory => FileType::Directory,
+                };
+                map.insert(entry.name, kind);
             }
+
+            let parent = dir_path.trim_end_matches('/');
+            for (_, prefix) in vfs.registered_prefixes() {
+                if let Some(child_name) = prefix
+                    .strip_prefix(parent)
+                    .and_then(|rest| rest.strip_prefix('/'))
+                {
+                    if !child_name.is_empty() && !child_name.contains('/') {
+                        map.entry(child_name.to_string())
+                            .or_insert(FileType::Directory);
+                    }
+                }
+            }
+
+            map
         };
 
-        // ".", ".." entries and directory content
+        // ".", ".." entries and merged directory content
         let mut full_list: Vec<(u64, FileType, String)> = vec![
             (ino, FileType::Directory, ".".to_string()),
             (1, FileType::Directory, "..".to_string()),
@@ -268,14 +294,10 @@ impl Filesystem for VfsFuseAdapter {
 
         {
             let mut inodes = self.inodes.lock().unwrap();
-            for entry in entries {
-                let child_path = Self::join_vfs_path(&dir_path, &entry.name);
+            for (name, kind) in merged_entries {
+                let child_path = Self::join_vfs_path(&dir_path, &name);
                 let child_ino = inodes.get_or_insert(&child_path);
-                let kind = match entry.kind {
-                    NodeKind::File => FileType::RegularFile,
-                    NodeKind::Directory => FileType::Directory,
-                };
-                full_list.push((child_ino, kind, entry.name));
+                full_list.push((child_ino, kind, name));
             }
         }
 
@@ -290,36 +312,66 @@ impl Filesystem for VfsFuseAdapter {
     }
 }
 
+fn is_valid_single_level_prefix(prefix: &str) -> bool {
+    let Some(name) = prefix.strip_prefix('/') else {
+        return false;
+    };
+    !name.is_empty() && name != "." && name != ".." && !name.contains('/') && !name.contains('\0')
+}
+
+fn setup_demo_vfs(
+    archive_bytes: Vec<u8>,
+    cpio_prefix: &str,
+) -> Result<Vfs, Box<dyn std::error::Error>> {
+    // 1. Create an in-memory FS at "/" with a sample file
+    let mut memfs = MemFs::default();
+    let root = memfs.root();
+    let note = memfs.create(root, "memnote.txt", NodeKind::File)?;
+    memfs.write(note, 0, b"Hello from MemFs!\n")?;
+
+    // 2. Register MemFs at "/" and CpioFs at the requested prefix
+    let mut vfs = Vfs::new();
+    vfs.register("/", Box::new(memfs))?;
+    vfs.register(cpio_prefix, Box::new(CpioFs::from_bytes(archive_bytes)?))?;
+
+    Ok(vfs)
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = env::args().collect();
-    if args.len() != 3 {
-        eprintln!("Usage:   cargo run -p vfs-fuse -- <archive.cpio> <mount_point>");
-        eprintln!("Example: cargo run -p vfs-fuse -- sample.cpio /tmp/rustvfs");
+    if args.len() < 3 || args.len() > 4 {
+        eprintln!("Usage:   cargo run -p vfs-fuse -- <archive.cpio> <mount_point> [cpio_prefix]");
+        eprintln!("Example: cargo run -p vfs-fuse -- sample.cpio /tmp/rustvfs /archive");
         process::exit(1);
     }
 
     let archive_path = &args[1];
     let mount_point = PathBuf::from(&args[2]);
+    let cpio_prefix = args.get(3).map(String::as_str).unwrap_or("/cpio");
+
+    if !is_valid_single_level_prefix(cpio_prefix) {
+        eprintln!(
+            "Error: cpio_prefix must be a single-level absolute path (e.g. '/cpio' or '/archive')."
+        );
+        process::exit(1);
+    }
 
     if !mount_point.exists() {
         fs::create_dir_all(&mount_point)?;
     }
 
     let bytes = fs::read(archive_path)?;
-    let mut vfs = Vfs::new();
-    vfs.register("/", Box::new(CpioFs::from_bytes(bytes)?))?;
+    let vfs = setup_demo_vfs(bytes, cpio_prefix)?;
 
     println!(
-        "Mounting '{archive_path}' in '{}'...",
+        "Mounting MemFs at '/' and '{archive_path}' at '{cpio_prefix}' inside '{}'...",
         mount_point.display()
     );
     println!(
         "Press Ctrl+C and then run 'fusermount -u {}' to unmount.",
         mount_point.display()
     );
-
     let options = vec![MountOption::RO, MountOption::FSName("rust-vfs".to_string())];
-
     fuser::mount2(VfsFuseAdapter::new(vfs), &mount_point, &options)?;
     Ok(())
 }
