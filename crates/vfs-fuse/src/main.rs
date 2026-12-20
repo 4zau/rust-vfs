@@ -312,39 +312,59 @@ impl Filesystem for VfsFuseAdapter {
     }
 }
 
-fn setup_demo_vfs(archive_bytes: Vec<u8>) -> Result<Vfs, Box<dyn std::error::Error>> {
+fn is_valid_single_level_prefix(prefix: &str) -> bool {
+    let Some(name) = prefix.strip_prefix('/') else {
+        return false;
+    };
+    !name.is_empty() && name != "." && name != ".." && !name.contains('/') && !name.contains('\0')
+}
+
+fn setup_demo_vfs(
+    archive_bytes: Vec<u8>,
+    cpio_prefix: &str,
+) -> Result<Vfs, Box<dyn std::error::Error>> {
     // 1. Create an in-memory FS at "/" with a sample file
     let mut memfs = MemFs::default();
     let root = memfs.root();
-    let note = memfs.create(root, "memnote.txt", NodeKind::File)?;
-    memfs.write(note, 0, b"Hello from MemFs!\n")?;
+    let note = memfs.create(root, "note.txt", NodeKind::File)?;
+    memfs.write(note, 0, b"Hello from MemFs mounted at '/'!\n")?;
 
-    // 2. Register MemFs at "/" and CpioFs at "/cpio"
+    // 2. Register MemFs at "/" and CpioFs at the requested prefix
     let mut vfs = Vfs::new();
     vfs.register("/", Box::new(memfs))?;
-    vfs.register("/cpio", Box::new(CpioFs::from_bytes(archive_bytes)?))?;
+    vfs.register(cpio_prefix, Box::new(CpioFs::from_bytes(archive_bytes)?))?;
 
     Ok(vfs)
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = env::args().collect();
-    if args.len() != 3 {
-        eprintln!("Usage:   cargo run -p vfs-fuse -- <archive.cpio> <mount_point>");
-        eprintln!("Example: cargo run -p vfs-fuse -- sample.cpio /tmp/rustvfs");
+    if args.len() < 3 || args.len() > 4 {
+        eprintln!("Usage:   cargo run -p vfs-fuse -- <archive.cpio> <mount_point> [cpio_prefix]");
+        eprintln!("Example: cargo run -p vfs-fuse -- sample.cpio /tmp/rustvfs /archive");
         process::exit(1);
     }
 
     let archive_path = &args[1];
     let mount_point = PathBuf::from(&args[2]);
+    let cpio_prefix = args.get(3).map(String::as_str).unwrap_or("/cpio");
+
+    if !is_valid_single_level_prefix(cpio_prefix) {
+        eprintln!(
+            "Error: cpio_prefix must be a single-level absolute path (e.g. '/cpio' or '/archive')."
+        );
+        process::exit(1);
+    }
+
     if !mount_point.exists() {
         fs::create_dir_all(&mount_point)?;
     }
 
     let bytes = fs::read(archive_path)?;
-    let vfs = setup_demo_vfs(bytes)?;
+    let vfs = setup_demo_vfs(bytes, cpio_prefix)?;
+
     println!(
-        "Mounting MemFs at '/' and '{archive_path}' at '/cpio' inside '{}'...",
+        "Mounting MemFs at '/' and '{archive_path}' at '{cpio_prefix}' inside '{}'...",
         mount_point.display()
     );
     println!(
