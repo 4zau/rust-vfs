@@ -326,8 +326,8 @@ fn setup_demo_vfs(
     // 1. Create an in-memory FS at "/" with a sample file
     let mut memfs = MemFs::default();
     let root = memfs.root();
-    let note = memfs.create(root, "note.txt", NodeKind::File)?;
-    memfs.write(note, 0, b"Hello from MemFs mounted at '/'!\n")?;
+    let note = memfs.create(root, "memnote.txt", NodeKind::File)?;
+    memfs.write(note, 0, b"Hello from MemFs!\n")?;
 
     // 2. Register MemFs at "/" and CpioFs at the requested prefix
     let mut vfs = Vfs::new();
