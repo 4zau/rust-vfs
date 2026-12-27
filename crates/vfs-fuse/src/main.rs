@@ -73,6 +73,7 @@ impl VfsFuseAdapter {
         let kind = match meta.kind {
             NodeKind::File => FileType::RegularFile,
             NodeKind::Directory => FileType::Directory,
+            NodeKind::Symlink => FileType::Symlink,
         };
         let mtime = UNIX_EPOCH + Duration::from_secs(meta.mtime as u64);
 
@@ -99,6 +100,8 @@ impl VfsFuseAdapter {
         match err {
             VfsError::Fs(vfs_core::FsError::NotFound) => ENOENT,
             VfsError::Fs(vfs_core::FsError::Unsupported) => ENOSYS,
+            VfsError::Fs(vfs_core::FsError::TooManySymlinks) => libc::ELOOP,
+            VfsError::Fs(vfs_core::FsError::NotSymlink) => libc::EINVAL,
             _ => EIO,
         }
     }
@@ -133,7 +136,7 @@ impl Filesystem for VfsFuseAdapter {
         let child_path = Self::join_vfs_path(&parent_path, name_str);
         let vfs = self.vfs.lock().unwrap();
 
-        match vfs.metadata(&child_path) {
+        match vfs.symlink_metadata(&child_path) {
             Ok(meta) => {
                 let ino = self.inodes.lock().unwrap().get_or_insert(&child_path);
                 reply.entry(&TTL, &Self::to_file_attr(ino, meta), 0);
@@ -155,7 +158,7 @@ impl Filesystem for VfsFuseAdapter {
         };
 
         let vfs = self.vfs.lock().unwrap();
-        match vfs.metadata(&path) {
+        match vfs.symlink_metadata(&path) {
             Ok(meta) => reply.attr(&TTL, &Self::to_file_attr(ino, meta)),
             Err(e) => reply.error(Self::map_err(e)),
         }
@@ -266,6 +269,7 @@ impl Filesystem for VfsFuseAdapter {
                 let kind = match entry.kind {
                     NodeKind::File => FileType::RegularFile,
                     NodeKind::Directory => FileType::Directory,
+                    NodeKind::Symlink => FileType::Symlink,
                 };
                 map.insert(entry.name, kind);
             }
@@ -309,6 +313,25 @@ impl Filesystem for VfsFuseAdapter {
         }
 
         reply.ok();
+    }
+
+    fn readlink(&mut self, _req: &Request<'_>, ino: u64, reply: ReplyData) {
+        let path = {
+            let inodes = self.inodes.lock().unwrap();
+            match inodes.get_path(ino) {
+                Some(p) => p,
+                None => {
+                    reply.error(ENOENT);
+                    return;
+                }
+            }
+        };
+
+        let vfs = self.vfs.lock().unwrap();
+        match vfs.read_link(&path) {
+            Ok(target) => reply.data(target.as_bytes()),
+            Err(e) => reply.error(Self::map_err(e)),
+        }
     }
 }
 

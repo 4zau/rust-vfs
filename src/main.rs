@@ -168,7 +168,7 @@ fn run_shell(mut vfs: Vfs, archive_mounted: bool) -> Result<(), Box<dyn std::err
             Some((c, a)) => (c.trim(), a.trim()),
             None => (line, ""),
         };
-        if matches!(cmd, "cd" | "ls" | "cat" | "stat" | "mount" | "unmount") && arg.contains('\0') {
+        if matches!(cmd, "cd" | "ls" | "cat" | "stat" | "readlink" | "mount" | "unmount") && arg.contains('\0') {
             eprintln!("{cmd}: invalid path");
             continue;
         }
@@ -187,6 +187,7 @@ fn run_shell(mut vfs: Vfs, archive_mounted: bool) -> Result<(), Box<dyn std::err
                     ("stat <путь>", "показать метаданные файла/папки"),
                     ("clear", "очистить экран"),
                     ("exit / quit", "выйти из shell"),
+                    ("readlink <ссылка>", "показать цель символической ссылки"),
                 ] {
                     println!("  {usage:<26} - {description}");
                 }
@@ -265,16 +266,27 @@ fn run_shell(mut vfs: Vfs, archive_mounted: bool) -> Result<(), Box<dyn std::err
                         for name in names {
                             let entry_path = format!("{}/{name}", target.trim_end_matches('/'));
 
-                            match vfs.metadata(&entry_path) {
+                            match vfs.symlink_metadata(&entry_path) {
                                 Ok(m) => {
                                     let type_tag = match m.kind {
                                         NodeKind::Directory => "[DIR] ",
                                         NodeKind::File => "[FILE]",
+                                        NodeKind::Symlink => "[LINK]",
                                     };
-                                    println!(
-                                        "{type_tag}  0o{:06o}  {:>7} B  {name}",
-                                        m.mode, m.size
-                                    );
+                                    if m.kind == NodeKind::Symlink {
+                                        let link_target = vfs
+                                            .read_link(&entry_path)
+                                            .unwrap_or_else(|_| String::from("?"));
+                                        println!(
+                                            "{type_tag}  0o{:06o}  {:>7} B  {name} -> {link_target}",
+                                            m.mode, m.size
+                                        );
+                                    } else {
+                                        println!(
+                                            "{type_tag}  0o{:06o}  {:>7} B  {name}",
+                                            m.mode, m.size
+                                        );
+                                    }
                                 }
                                 Err(_) => {
                                     println!("[????]  ????????  {:>7} B  {name}", "?");
@@ -305,7 +317,7 @@ fn run_shell(mut vfs: Vfs, archive_mounted: bool) -> Result<(), Box<dyn std::err
                 }
 
                 let target = to_vfs_path(&cwd, arg);
-                match vfs.metadata(&target) {
+                match vfs.symlink_metadata(&target) {
                     Ok(m) => {
                         println!("  Файл:     {target}");
                         println!("  Тип:      {:?}", m.kind);
@@ -314,6 +326,11 @@ fn run_shell(mut vfs: Vfs, archive_mounted: bool) -> Result<(), Box<dyn std::err
                         println!("  Владелец: UID={}, GID={}", m.uid, m.gid);
                         println!("  Ссылки:   nlink={}", m.nlink);
                         println!("  Время:    mtime={} сек", m.mtime);
+                        if m.kind == NodeKind::Symlink {
+                            if let Ok(link_target) = vfs.read_link(&target) {
+                                println!("  Цель:     {link_target}");
+                            }
+                        }
                     }
                     Err(e) => eprintln!("stat: {arg}: {e}"),
                 }
@@ -326,6 +343,19 @@ fn run_shell(mut vfs: Vfs, archive_mounted: bool) -> Result<(), Box<dyn std::err
 
             "exit" | "quit" => {
                 break;
+            }
+
+            "readlink" => {
+                if arg.is_empty() {
+                    eprintln!("Использование: readlink <ссылка>");
+                    continue;
+                }
+
+                let target = to_vfs_path(&cwd, arg);
+                match vfs.read_link(&target) {
+                    Ok(link_target) => println!("{link_target}"),
+                    Err(e) => eprintln!("readlink: {arg}: {e}"),
+                }
             }
 
             other => {

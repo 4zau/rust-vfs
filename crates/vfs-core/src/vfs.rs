@@ -1,9 +1,11 @@
 use crate::{DirEntry, FileSystem, FsError, Metadata, MetadataUpdate, NodeId, NodeKind};
-use alloc::{boxed::Box, collections::BTreeMap, string::String, vec::Vec};
+use alloc::{boxed::Box, collections::{BTreeMap, VecDeque}, string::String, vec::Vec};
 
 /// Identifies a filesystem registration in the VFS that issued it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct FsId(u64);
+
+const MAX_SYMLINK_DEPTH: usize = 16;
 
 /// Identifies an open file in the VFS that issued it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -103,6 +105,31 @@ impl Path {
     }
 }
 
+fn format_path(components: &[String]) -> String {
+    if components.is_empty() {
+        return String::from("/");
+    }
+    let mut out = String::new();
+    for part in components {
+        out.push('/');
+        out.push_str(part);
+    }
+    out
+}
+
+fn push_front_components(pending: &mut VecDeque<String>, target: &str) -> Result<()> {
+    if target.is_empty() || target.contains('\0') {
+        return Err(VfsError::InvalidPath);
+    }
+    for part in target
+        .rsplit('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+    {
+        pending.push_front(String::from(part));
+    }
+    Ok(())
+}
+
 struct Registration {
     prefix: String,
     fs: Box<dyn FileSystem>,
@@ -170,12 +197,8 @@ impl Vfs {
             .ok_or(VfsError::UnknownFileSystem)
     }
 
-    /// Finds the FS and node for the given normalized path.
-    fn resolve(&self, path: &Path) -> Result<(FsId, &dyn FileSystem, NodeId)> {
-        let path = path.name.as_str();
-        // pick the longest prefix that matches the path, or / if none match
-        let (id, entry) = self
-            .registrations
+    fn match_mount_id(&self, path: &str) -> Result<(FsId, usize)> {
+        self.registrations
             .iter()
             .filter(|(_, entry)| {
                 entry.prefix == "/"
@@ -185,22 +208,146 @@ impl Vfs {
                         .is_some_and(|tail| tail.starts_with('/'))
             })
             .max_by_key(|(_, entry)| entry.prefix.len())
-            .ok_or(FsError::NotFound)?;
+            .map(|(&id, entry)| {
+                let depth = if entry.prefix == "/" {
+                    0
+                } else {
+                    entry.prefix.split('/').filter(|p| !p.is_empty()).count()
+                };
+                (id, depth)
+            })
+            .ok_or_else(|| FsError::NotFound.into())
+    }
 
-        let mut node = entry.fs.root();
-        let tail = if entry.prefix == "/" {
-            path
-        } else {
-            &path[entry.prefix.len()..]
-        };
+    fn resolve_node(
+        &self,
+        path: &Path,
+        follow_last: bool,
+    ) -> Result<(FsId, &dyn FileSystem, NodeId)> {
+        let mut resolved: Vec<String> = Vec::new();
+        let mut pending: VecDeque<String> = path
+            .name
+            .split('/')
+            .filter(|part| !part.is_empty())
+            .map(String::from)
+            .collect();
+        let mut symlink_depth = 0usize;
 
-        for component in tail.split('/').filter(|part| !part.is_empty()) {
-            if entry.fs.metadata(node)?.kind != NodeKind::Directory {
+        let (mut fs_id, prefix_depth) = self.match_mount_id(&path.name)?;
+        for _ in 0..prefix_depth {
+            if let Some(part) = pending.pop_front() {
+                resolved.push(part);
+            }
+        }
+        let mut fs = self
+            .registrations
+            .get(&fs_id)
+            .ok_or(VfsError::UnknownFileSystem)?
+            .fs
+            .as_ref();
+        let mut node = fs.root();
+
+        while let Some(component) = pending.pop_front() {
+            if component == "." || component.is_empty() {
+                continue;
+            }
+
+            if component == ".." {
+                resolved.pop();
+                let parent_path = format_path(&resolved);
+                let (new_fs_id, new_prefix_depth) = self.match_mount_id(&parent_path)?;
+                fs_id = new_fs_id;
+                fs = self
+                    .registrations
+                    .get(&fs_id)
+                    .ok_or(VfsError::UnknownFileSystem)?
+                    .fs
+                    .as_ref();
+                node = fs.root();
+                for part in &resolved[new_prefix_depth..] {
+                    if fs.metadata(node)?.kind != NodeKind::Directory {
+                        return Err(FsError::NotDirectory.into());
+                    }
+                    node = fs.lookup(node, part)?;
+                }
+                continue;
+            }
+
+            if fs.metadata(node)?.kind != NodeKind::Directory {
                 return Err(FsError::NotDirectory.into());
             }
-            node = entry.fs.lookup(node, component)?;
+            let next_node = fs.lookup(node, &component)?;
+            let next_meta = fs.metadata(next_node)?;
+            let should_follow =
+                next_meta.kind == NodeKind::Symlink && (!pending.is_empty() || follow_last);
+
+            if should_follow {
+                symlink_depth += 1;
+                if symlink_depth > MAX_SYMLINK_DEPTH {
+                    return Err(FsError::TooManySymlinks.into());
+                }
+                let target = fs.read_link(next_node)?;
+                if target.starts_with('/') {
+                    resolved.clear();
+                    push_front_components(&mut pending, &target)?;
+
+                    let leading: Vec<String> = pending
+                        .iter()
+                        .take_while(|part| part.as_str() != "..")
+                        .cloned()
+                        .collect();
+                    let candidate = format_path(&leading);
+                    let (new_fs_id, new_prefix_depth) = self.match_mount_id(&candidate)?;
+                    fs_id = new_fs_id;
+                    fs = self
+                        .registrations
+                        .get(&fs_id)
+                        .ok_or(VfsError::UnknownFileSystem)?
+                        .fs
+                        .as_ref();
+                    node = fs.root();
+                    for _ in 0..new_prefix_depth {
+                        if let Some(part) = pending.pop_front() {
+                            resolved.push(part);
+                        }
+                    }
+                } else {
+                    push_front_components(&mut pending, &target)?;
+                }
+                continue;
+            }
+
+            resolved.push(component);
+            node = next_node;
         }
-        Ok((*id, entry.fs.as_ref(), node))
+
+        Ok((fs_id, fs, node))
+    }
+
+    /// Finds the FS and node for the given normalized path, following symlinks.
+    fn resolve(&self, path: &Path) -> Result<(FsId, &dyn FileSystem, NodeId)> {
+        self.resolve_node(path, true)
+    }
+
+    /// Returns metadata without following a trailing symbolic link (unless the
+    /// path ends with `/` or `/.`).
+    pub fn symlink_metadata(&self, path: &str) -> Result<Metadata> {
+        let path = Path::parse(path)?;
+        let (_, fs, node) = self.resolve_node(&path, path.directory)?;
+        let metadata = fs.metadata(node)?;
+
+        if path.directory && metadata.kind != NodeKind::Directory {
+            return Err(FsError::NotDirectory.into());
+        }
+
+        Ok(metadata)
+    }
+
+    /// Returns the target path stored in a symbolic link.
+    pub fn read_link(&self, path: &str) -> Result<String> {
+        let path = Path::parse(path)?;
+        let (_, fs, node) = self.resolve_node(&path, path.directory)?;
+        Ok(fs.read_link(node)?)
     }
 
     /// Returns metadata for the given absolute path.

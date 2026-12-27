@@ -32,7 +32,7 @@ fn shell_help_aligns_command_descriptions() {
         .lines()
         .filter(|line| line.starts_with("  ") && line.contains(" - "))
         .collect::<Vec<_>>();
-    assert_eq!(rows.len(), 10, "{stdout}");
+    assert_eq!(rows.len(), 11, "{stdout}");
     assert!(
         rows[0].starts_with("  mount <архив.cpio> /точка"),
         "{stdout}"
