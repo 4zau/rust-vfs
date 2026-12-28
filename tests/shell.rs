@@ -32,7 +32,7 @@ fn shell_help_aligns_command_descriptions() {
         .lines()
         .filter(|line| line.starts_with("  ") && line.contains(" - "))
         .collect::<Vec<_>>();
-    assert_eq!(rows.len(), 10, "{stdout}");
+    assert_eq!(rows.len(), 11, "{stdout}");
     assert!(
         rows[0].starts_with("  mount <архив.cpio> /точка"),
         "{stdout}"
@@ -111,23 +111,28 @@ fn failed_mounts_and_unmounts_keep_existing_archives_accessible() {
             "unmount /unknown\n",
             "unmount /\n",
             "cat /cpio/docs/readme.txt\n",
-            "cat /docs/readme.txt\nmounts\nexit\n",
+            "cat /docs/readme.txt\n",
+            "mounts\n",
+            "unmount /cpio\n",
+            "cat /cpio/docs/readme.txt\n",
+            "exit\n",
         ),
     );
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(output.status.success(), "{stderr}");
     for error in [
-        "prefix already registered",
         "mount: README.md -> /invalid:",
         "mount: sample.cpio -> relative: mount point must be an absolute VFS path",
-        "not a mount point",
+        "prefix is not mounted",
         "cannot unmount the root filesystem",
     ] {
         assert!(stderr.contains(error), "{stderr}");
     }
     let stdout = String::from_utf8(output.stdout).unwrap();
-    assert_eq!(stdout.matches("Nested file\n").count(), 2, "{stdout}");
-    assert_eq!(stdout.matches("(ID:").count(), 2, "{stdout}");
+    assert_eq!(stdout.matches("Nested file\n").count(), 3, "{stdout}");
+    assert_eq!(stdout.matches("(ID:").count(), 3, "{stdout}");
+    assert_eq!(stdout.matches("ACTIVE").count(), 2, "{stdout}");
+    assert_eq!(stdout.matches("SHADOWED").count(), 1, "{stdout}");
 }
 
 #[test]

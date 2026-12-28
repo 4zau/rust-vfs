@@ -49,6 +49,7 @@ struct Node {
 enum NodeData {
     Directory(BTreeMap<String, NodeId>),
     File(Range<usize>),
+    Symlink(Range<usize>),
 }
 
 impl Node {
@@ -66,7 +67,7 @@ impl Node {
     fn children(&self) -> Result<&BTreeMap<String, NodeId>> {
         match &self.data {
             NodeData::Directory(children) => Ok(children),
-            NodeData::File(_) => Err(FsError::NotDirectory),
+            NodeData::File(_) | NodeData::Symlink(_) => Err(FsError::NotDirectory),
         }
     }
 }
@@ -76,12 +77,13 @@ impl CpioFs {
         let entries = cpio_read::read_archive(&bytes).map_err(ArchiveError::Parse)?;
         let mut nodes = BTreeMap::from([(ROOT, Node::implicit_directory())]);
         for entry in entries {
-            Self::index_entry(&mut nodes, entry)?;
+            Self::index_entry(&bytes, &mut nodes, entry)?;
         }
         Ok(Self { bytes, nodes })
     }
 
     fn index_entry(
+        bytes: &[u8],
         nodes: &mut BTreeMap<NodeId, Node>,
         entry: Entry<'_>,
     ) -> core::result::Result<(), ArchiveError> {
@@ -94,6 +96,17 @@ impl CpioFs {
                 return Err(ArchiveError::InvalidEntry(entry.name.into()));
             }
             0o040000 => NodeKind::Directory,
+            0o120000 if entry.nlink > 1 => {
+                return Err(ArchiveError::UnsupportedHardLinks(entry.name.into()));
+            }
+            0o120000 => {
+                let target = core::str::from_utf8(&bytes[entry.data_range.clone()])
+                    .map_err(|_| ArchiveError::InvalidEntry(entry.name.into()))?;
+                if target.is_empty() || target.contains('\0') {
+                    return Err(ArchiveError::InvalidEntry(entry.name.into()));
+                }
+                NodeKind::Symlink
+            }
             _ => return Err(ArchiveError::UnsupportedEntryType(entry.name.into())),
         };
 
@@ -101,7 +114,9 @@ impl CpioFs {
         if name.is_empty() || name.starts_with('/') || name.split('/').any(|part| part == "..") {
             return Err(ArchiveError::InvalidPath(name.into()));
         }
-        if kind == NodeKind::File && (name.ends_with('/') || name.rsplit('/').next() == Some(".")) {
+        if matches!(kind, NodeKind::File | NodeKind::Symlink)
+            && (name.ends_with('/') || name.rsplit('/').next() == Some("."))
+        {
             return Err(ArchiveError::InvalidPath(name.into()));
         }
 
@@ -139,11 +154,15 @@ impl CpioFs {
         }
 
         let size = entry.data_range.len();
-        if kind == NodeKind::File {
+        if kind != NodeKind::Directory {
             if !node.children().expect("implicit directory").is_empty() {
                 return Err(ArchiveError::PathConflict(name.into()));
             }
-            node.data = NodeData::File(entry.data_range);
+            node.data = match kind {
+                NodeKind::File => NodeData::File(entry.data_range),
+                NodeKind::Symlink => NodeData::Symlink(entry.data_range),
+                NodeKind::Directory => unreachable!(),
+            };
         }
         node.metadata = Some(Metadata {
             kind,
@@ -197,8 +216,10 @@ impl FileSystem for CpioFs {
     }
 
     fn read(&self, file: NodeId, offset: usize, buffer: &mut [u8]) -> Result<usize> {
-        let NodeData::File(range) = &self.node(file)?.data else {
-            return Err(FsError::IsDirectory);
+        let range = match &self.node(file)?.data {
+            NodeData::File(range) => range,
+            NodeData::Directory(_) => return Err(FsError::IsDirectory),
+            NodeData::Symlink(_) => return Err(FsError::Unsupported),
         };
         let data = &self.bytes[range.clone()];
         let count = buffer.len().min(data.len().saturating_sub(offset));
@@ -206,6 +227,15 @@ impl FileSystem for CpioFs {
             buffer[..count].copy_from_slice(&data[offset..offset + count]);
         }
         Ok(count)
+    }
+
+    fn read_link(&self, node: NodeId) -> Result<String> {
+        let NodeData::Symlink(range) = &self.node(node)?.data else {
+            return Err(FsError::NotSymlink);
+        };
+        let target = core::str::from_utf8(&self.bytes[range.clone()])
+            .map_err(|_| FsError::InvalidPath)?;
+        Ok(String::from(target))
     }
 }
 

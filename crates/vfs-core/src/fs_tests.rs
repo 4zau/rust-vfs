@@ -78,6 +78,8 @@ fn fs_error_display_covers_all_variants() {
         (FsError::SizeOverflow, "file size exceeds supported range"),
         (FsError::IdentifierExhausted, "node identifiers exhausted"),
         (FsError::Unsupported, "operation is not supported"),
+        (FsError::TooManySymlinks, "too many levels of symbolic links"),
+        (FsError::NotSymlink, "node is not a symbolic link"),
     ];
 
     for (err, expected) in cases {
@@ -103,4 +105,6 @@ fn filesystem_default_mutating_methods_return_unsupported() {
     assert_eq!(fs.write(root, 0, b"data"), Err(FsError::Unsupported));
     assert_eq!(fs.truncate(root, 0), Err(FsError::Unsupported));
     assert_eq!(fs.remove(root, "file"), Err(FsError::Unsupported));
+    assert_eq!(fs.read_link(root), Err(FsError::Unsupported));
+    assert_eq!(fs.create_symlink(root, "link", "/target"), Err(FsError::Unsupported));
 }

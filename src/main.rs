@@ -66,7 +66,7 @@ fn register_cpio(
     prefix: &str,
     archive_bytes: Vec<u8>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    vfs.register(prefix, Box::new(CpioFs::from_bytes(archive_bytes)?))?;
+    vfs.mount_over(prefix, Box::new(CpioFs::from_bytes(archive_bytes)?))?;
     Ok(())
 }
 
@@ -126,15 +126,15 @@ fn unmount_archive(
     target: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let target = to_vfs_path(cwd, target);
-    let prefix = target.trim_end_matches('/');
-    if prefix.is_empty() {
+    let prefix = if target == "/" {
+        "/"
+    } else {
+        target.trim_end_matches('/')
+    };
+    if prefix == "/" && vfs.mount_stack("/")?.len() <= 1 {
         return Err(io::Error::other("cannot unmount the root filesystem").into());
     }
-    let id = vfs
-        .registered_prefixes()
-        .find_map(|(id, registered)| (registered == prefix).then_some(id))
-        .ok_or_else(|| io::Error::other("not a mount point"))?;
-    vfs.unregister(id)?;
+    vfs.unmount(prefix)?;
     Ok(())
 }
 
@@ -168,7 +168,7 @@ fn run_shell(mut vfs: Vfs, archive_mounted: bool) -> Result<(), Box<dyn std::err
             Some((c, a)) => (c.trim(), a.trim()),
             None => (line, ""),
         };
-        if matches!(cmd, "cd" | "ls" | "cat" | "stat" | "mount" | "unmount") && arg.contains('\0') {
+        if matches!(cmd, "cd" | "ls" | "cat" | "stat" | "readlink" | "mount" | "unmount") && arg.contains('\0') {
             eprintln!("{cmd}: invalid path");
             continue;
         }
@@ -187,6 +187,7 @@ fn run_shell(mut vfs: Vfs, archive_mounted: bool) -> Result<(), Box<dyn std::err
                     ("stat <путь>", "показать метаданные файла/папки"),
                     ("clear", "очистить экран"),
                     ("exit / quit", "выйти из shell"),
+                    ("readlink <ссылка>", "показать цель символической ссылки"),
                 ] {
                     println!("  {usage:<26} - {description}");
                 }
@@ -221,7 +222,12 @@ fn run_shell(mut vfs: Vfs, archive_mounted: bool) -> Result<(), Box<dyn std::err
             "mounts" => {
                 println!("Смонтированные префиксы:");
                 for (id, prefix) in vfs.registered_prefixes() {
-                    println!("  {prefix:<12} (ID: {id:?})");
+                    let status = if vfs.is_active_mount(id) {
+                        "ACTIVE"
+                    } else {
+                        "SHADOWED"
+                    };
+                    println!("  {prefix:<12} (ID: {id:?}, {status})");
                 }
             }
 
@@ -265,16 +271,27 @@ fn run_shell(mut vfs: Vfs, archive_mounted: bool) -> Result<(), Box<dyn std::err
                         for name in names {
                             let entry_path = format!("{}/{name}", target.trim_end_matches('/'));
 
-                            match vfs.metadata(&entry_path) {
+                            match vfs.symlink_metadata(&entry_path) {
                                 Ok(m) => {
                                     let type_tag = match m.kind {
                                         NodeKind::Directory => "[DIR] ",
                                         NodeKind::File => "[FILE]",
+                                        NodeKind::Symlink => "[LINK]",
                                     };
-                                    println!(
-                                        "{type_tag}  0o{:06o}  {:>7} B  {name}",
-                                        m.mode, m.size
-                                    );
+                                    if m.kind == NodeKind::Symlink {
+                                        let link_target = vfs
+                                            .read_link(&entry_path)
+                                            .unwrap_or_else(|_| String::from("?"));
+                                        println!(
+                                            "{type_tag}  0o{:06o}  {:>7} B  {name} -> {link_target}",
+                                            m.mode, m.size
+                                        );
+                                    } else {
+                                        println!(
+                                            "{type_tag}  0o{:06o}  {:>7} B  {name}",
+                                            m.mode, m.size
+                                        );
+                                    }
                                 }
                                 Err(_) => {
                                     println!("[????]  ????????  {:>7} B  {name}", "?");
@@ -305,7 +322,7 @@ fn run_shell(mut vfs: Vfs, archive_mounted: bool) -> Result<(), Box<dyn std::err
                 }
 
                 let target = to_vfs_path(&cwd, arg);
-                match vfs.metadata(&target) {
+                match vfs.symlink_metadata(&target) {
                     Ok(m) => {
                         println!("  Файл:     {target}");
                         println!("  Тип:      {:?}", m.kind);
@@ -314,6 +331,11 @@ fn run_shell(mut vfs: Vfs, archive_mounted: bool) -> Result<(), Box<dyn std::err
                         println!("  Владелец: UID={}, GID={}", m.uid, m.gid);
                         println!("  Ссылки:   nlink={}", m.nlink);
                         println!("  Время:    mtime={} сек", m.mtime);
+                        if m.kind == NodeKind::Symlink {
+                            if let Ok(link_target) = vfs.read_link(&target) {
+                                println!("  Цель:     {link_target}");
+                            }
+                        }
                     }
                     Err(e) => eprintln!("stat: {arg}: {e}"),
                 }
@@ -326,6 +348,19 @@ fn run_shell(mut vfs: Vfs, archive_mounted: bool) -> Result<(), Box<dyn std::err
 
             "exit" | "quit" => {
                 break;
+            }
+
+            "readlink" => {
+                if arg.is_empty() {
+                    eprintln!("Использование: readlink <ссылка>");
+                    continue;
+                }
+
+                let target = to_vfs_path(&cwd, arg);
+                match vfs.read_link(&target) {
+                    Ok(link_target) => println!("{link_target}"),
+                    Err(e) => eprintln!("readlink: {arg}: {e}"),
+                }
             }
 
             other => {

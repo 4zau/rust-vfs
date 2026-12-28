@@ -309,3 +309,130 @@ fn unregister_rejects_unknown_and_busy_filesystems() {
     vfs.unregister(id).unwrap();
     assert_eq!(vfs.unregister(id), Err(VfsError::UnknownFileSystem));
 }
+
+struct SymlinkFs {
+    entries: BTreeMap<String, (NodeId, NodeKind, &'static str)>,
+}
+
+impl FileSystem for SymlinkFs {
+    fn root(&self) -> NodeId {
+        NodeId::new(0)
+    }
+
+    fn lookup(&self, parent: NodeId, name: &str) -> core::result::Result<NodeId, FsError> {
+        if parent != NodeId::new(0) {
+            return Err(FsError::NotDirectory);
+        }
+        self.entries
+            .get(name)
+            .map(|(id, _, _)| *id)
+            .ok_or(FsError::NotFound)
+    }
+
+    fn metadata(&self, node: NodeId) -> core::result::Result<Metadata, FsError> {
+        if node == NodeId::new(0) {
+            return Ok(Metadata::new(NodeKind::Directory));
+        }
+        let (_, kind, payload) = self
+            .entries
+            .values()
+            .find(|(id, _, _)| *id == node)
+            .ok_or(FsError::NotFound)?;
+        Ok(Metadata {
+            size: payload.len(),
+            ..Metadata::new(*kind)
+        })
+    }
+
+    fn read_dir(&self, directory: NodeId) -> core::result::Result<Vec<DirEntry>, FsError> {
+        if directory != NodeId::new(0) {
+            return Err(FsError::NotDirectory);
+        }
+        Ok(self
+            .entries
+            .iter()
+            .map(|(name, (node, kind, _))| DirEntry {
+                name: name.clone(),
+                node: *node,
+                kind: *kind,
+            })
+            .collect())
+    }
+
+    fn read(
+        &self,
+        file: NodeId,
+        offset: usize,
+        buffer: &mut [u8],
+    ) -> core::result::Result<usize, FsError> {
+        let (_, kind, payload) = self
+            .entries
+            .values()
+            .find(|(id, _, _)| *id == file)
+            .ok_or(FsError::NotFound)?;
+        match kind {
+            NodeKind::File => {
+                let data = payload.as_bytes();
+                let count = buffer.len().min(data.len().saturating_sub(offset));
+                if count != 0 {
+                    buffer[..count].copy_from_slice(&data[offset..offset + count]);
+                }
+                Ok(count)
+            }
+            NodeKind::Directory => Err(FsError::IsDirectory),
+            NodeKind::Symlink => Err(FsError::Unsupported),
+        }
+    }
+
+    fn read_link(&self, node: NodeId) -> core::result::Result<String, FsError> {
+        let (_, kind, payload) = self
+            .entries
+            .values()
+            .find(|(id, _, _)| *id == node)
+            .ok_or(FsError::NotFound)?;
+        if *kind != NodeKind::Symlink {
+            return Err(FsError::NotSymlink);
+        }
+        Ok(String::from(*payload))
+    }
+}
+
+#[test]
+fn resolves_relative_absolute_cross_fs_and_cyclic_symlinks() {
+    let mut root_entries = BTreeMap::new();
+    root_entries.insert(String::from("real"), (NodeId::new(1), NodeKind::File, "hello"));
+    root_entries.insert(String::from("rel"), (NodeId::new(2), NodeKind::Symlink, "real"));
+    root_entries.insert(String::from("chain"), (NodeId::new(3), NodeKind::Symlink, "rel"));
+    root_entries.insert(String::from("to_other"), (NodeId::new(4), NodeKind::Symlink, "/other/target"));
+    root_entries.insert(String::from("dangling"), (NodeId::new(5), NodeKind::Symlink, "missing"));
+    root_entries.insert(String::from("loop_a"), (NodeId::new(6), NodeKind::Symlink, "loop_b"));
+    root_entries.insert(String::from("loop_b"), (NodeId::new(7), NodeKind::Symlink, "loop_a"));
+
+    let mut other_entries = BTreeMap::new();
+    other_entries.insert(String::from("target"), (NodeId::new(1), NodeKind::File, "from-other"));
+
+    let mut vfs = Vfs::new();
+    vfs.register("/", Box::new(SymlinkFs { entries: root_entries })).unwrap();
+    vfs.register("/other", Box::new(SymlinkFs { entries: other_entries })).unwrap();
+
+    assert_eq!(vfs.metadata("/chain").unwrap().size, 5);
+    assert_eq!(vfs.symlink_metadata("/chain").unwrap().kind, NodeKind::Symlink);
+    assert_eq!(vfs.read_link("/chain").unwrap(), "rel");
+    assert_eq!(vfs.read_link("/real"), Err(VfsError::Fs(FsError::NotSymlink)));
+
+    let fd = vfs.open("/to_other").unwrap();
+    let mut buf = [0u8; 16];
+    let n = vfs.read(fd, &mut buf).unwrap();
+    assert_eq!(&buf[..n], b"from-other");
+    vfs.close(fd).unwrap();
+
+    assert_eq!(vfs.metadata("/dangling"), Err(VfsError::Fs(FsError::NotFound)));
+    assert_eq!(vfs.symlink_metadata("/dangling").unwrap().kind, NodeKind::Symlink);
+    assert_eq!(vfs.read_link("/dangling").unwrap(), "missing");
+
+    assert_eq!(
+        vfs.metadata("/loop_a"),
+        Err(VfsError::Fs(FsError::TooManySymlinks))
+    );
+    assert_eq!(vfs.read_link("/loop_a").unwrap(), "loop_b");
+}
