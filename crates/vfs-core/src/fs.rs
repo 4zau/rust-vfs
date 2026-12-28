@@ -17,7 +17,6 @@ impl NodeId {
 pub enum NodeKind {
     File,
     Directory,
-    Symlink,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,7 +49,6 @@ impl Metadata {
             mode: match kind {
                 NodeKind::File => 0o100644,
                 NodeKind::Directory => 0o040755,
-                NodeKind::Symlink => 0o120777,
             },
             uid: 0,
             gid: 0,
@@ -91,8 +89,6 @@ pub enum FsError {
     DirectoryNotEmpty,
     SizeOverflow,
     IdentifierExhausted,
-    TooManySymlinks,
-    NotSymlink,
     Unsupported,
 }
 
@@ -109,8 +105,6 @@ impl fmt::Display for FsError {
             Self::DirectoryNotEmpty => "directory is not empty",
             Self::SizeOverflow => "file size exceeds supported range",
             Self::IdentifierExhausted => "node identifiers exhausted",
-            Self::TooManySymlinks => "too many levels of symbolic links",
-            Self::NotSymlink => "node is not a symbolic link",
             Self::Unsupported => "operation is not supported",
         })
     }
@@ -151,16 +145,6 @@ pub trait FileSystem {
     ///
     /// Deleted IDs become invalid.
     fn remove(&mut self, _parent: NodeId, _name: &str) -> Result<()> {
-        Err(FsError::Unsupported)
-    }
-
-    /// Returns the target path stored in a symbolic link.
-    fn read_link(&self, _node: NodeId) -> Result<String> {
-        Err(FsError::Unsupported)
-    }
-
-    /// Creates a symbolic link pointing to `target`.
-    fn create_symlink(&mut self, _parent: NodeId, _name: &str, _target: &str) -> Result<NodeId> {
         Err(FsError::Unsupported)
     }
 }

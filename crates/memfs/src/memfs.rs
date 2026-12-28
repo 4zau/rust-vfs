@@ -8,15 +8,14 @@ struct Node {
 enum NodeData {
     File(Vec<u8>),
     Directory(BTreeMap<String, NodeId>),
-    Symlink(String),
 }
 
 impl NodeData {
+    /// Returns the node type.
     fn kind(&self) -> NodeKind {
         match self {
             Self::File(_) => NodeKind::File,
             Self::Directory(_) => NodeKind::Directory,
-            Self::Symlink(_) => NodeKind::Symlink,
         }
     }
 }
@@ -65,18 +64,19 @@ impl MemFs {
         Ok(())
     }
 
+    /// Returns the directory tree.
     fn directory(&self, id: NodeId) -> Result<&BTreeMap<String, NodeId>> {
         match &self.nodes.get(&id).ok_or(FsError::NotFound)?.data {
             NodeData::Directory(entries) => Ok(entries),
-            NodeData::File(_) | NodeData::Symlink(_) => Err(FsError::NotDirectory),
+            NodeData::File(_) => Err(FsError::NotDirectory),
         }
     }
 
+    /// Returns writable file contents.
     fn file_mut(&mut self, id: NodeId) -> Result<&mut Vec<u8>> {
         match &mut self.nodes.get_mut(&id).ok_or(FsError::NotFound)?.data {
             NodeData::File(bytes) => Ok(bytes),
             NodeData::Directory(_) => Err(FsError::IsDirectory),
-            NodeData::Symlink(_) => Err(FsError::Unsupported),
         }
     }
 }
@@ -124,7 +124,6 @@ impl FileSystem for MemFs {
             size: match &node.data {
                 NodeData::File(bytes) => bytes.len(),
                 NodeData::Directory(_) => 0,
-                NodeData::Symlink(target) => target.len(),
             },
             ..node.metadata
         })
@@ -161,7 +160,6 @@ impl FileSystem for MemFs {
         let node = match kind {
             NodeKind::File => NodeData::File(Vec::new()),
             NodeKind::Directory => NodeData::Directory(BTreeMap::new()),
-            NodeKind::Symlink => return Err(FsError::Unsupported),
         };
 
         self.nodes.insert(
@@ -191,7 +189,6 @@ impl FileSystem for MemFs {
         let bytes = match &self.nodes.get(&file).ok_or(FsError::NotFound)?.data {
             NodeData::File(bytes) => bytes,
             NodeData::Directory(_) => return Err(FsError::IsDirectory),
-            NodeData::Symlink(_) => return Err(FsError::Unsupported),
         };
 
         let count = buffer.len().min(bytes.len().saturating_sub(offset));
@@ -247,44 +244,6 @@ impl FileSystem for MemFs {
         }
         self.nodes.remove(&id);
         Ok(())
-    }
-
-    fn read_link(&self, node: NodeId) -> Result<String> {
-        match &self.nodes.get(&node).ok_or(FsError::NotFound)?.data {
-            NodeData::Symlink(target) => Ok(target.clone()),
-            _ => Err(FsError::NotSymlink),
-        }
-    }
-
-    fn create_symlink(&mut self, parent: NodeId, name: &str, target: &str) -> Result<NodeId> {
-        validate_name(name)?;
-        if target.is_empty() || target.contains('\0') {
-            return Err(FsError::InvalidPath);
-        }
-        if self.directory(parent)?.contains_key(name) {
-            return Err(FsError::AlreadyExists);
-        }
-
-        let value = self.next_id.ok_or(FsError::IdentifierExhausted)?;
-        let id = NodeId::new(value);
-        self.nodes.insert(
-            id,
-            Node {
-                data: NodeData::Symlink(String::from(target)),
-                metadata: Metadata::new(NodeKind::Symlink),
-            },
-        );
-
-        if let Some(Node {
-            data: NodeData::Directory(entries),
-            ..
-        }) = self.nodes.get_mut(&parent)
-        {
-            entries.insert(String::from(name), id);
-        }
-
-        self.next_id = value.checked_add(1);
-        Ok(id)
     }
 }
 

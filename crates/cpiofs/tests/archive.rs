@@ -109,11 +109,11 @@ fn rejects_invalid_paths_and_unsupported_entries() {
     }
     for (name, mode, nlink, data, error) in [
         (
-            "fifo",
-            0o010644,
+            "link",
+            0o120777,
             1,
             &b"file"[..],
-            ArchiveError::UnsupportedEntryType("fifo".into()),
+            ArchiveError::UnsupportedEntryType("link".into()),
         ),
         (
             "hardlink",
