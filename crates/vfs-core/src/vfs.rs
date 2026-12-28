@@ -34,6 +34,7 @@ pub enum VfsError {
     InvalidPath,
     PrefixAlreadyRegistered,
     UnknownFileSystem,
+    NotMounted,
     IdentifierExhausted,
     InvalidDescriptor,
     Busy,
@@ -54,6 +55,7 @@ impl core::fmt::Display for VfsError {
             Self::InvalidPath => f.write_str("invalid absolute path"),
             Self::PrefixAlreadyRegistered => f.write_str("prefix already registered"),
             Self::UnknownFileSystem => f.write_str("unknown filesystem"),
+            Self::NotMounted => f.write_str("prefix is not mounted"),
             Self::IdentifierExhausted => f.write_str("VFS handles exhausted"),
             Self::InvalidDescriptor => f.write_str("invalid file descriptor"),
             Self::Busy => f.write_str("filesystem has open files"),
@@ -138,6 +140,7 @@ struct Registration {
 #[derive(Default)]
 pub struct Vfs {
     registrations: BTreeMap<FsId, Registration>,
+    mounts: BTreeMap<String, Vec<FsId>>,
     next_id: u64,
     open_files: BTreeMap<FileDescriptor, OpenFile>,
     next_fd: u64,
@@ -147,18 +150,7 @@ impl Vfs {
         Self::default()
     }
 
-    /// Registers FS under `prefix`, which must be absolute.
-    pub fn register(&mut self, prefix: &str, fs: Box<dyn FileSystem>) -> Result<FsId> {
-        let prefix = Path::parse(prefix)?.name;
-
-        if self
-            .registrations
-            .values()
-            .any(|entry| entry.prefix == prefix)
-        {
-            return Err(VfsError::PrefixAlreadyRegistered);
-        }
-
+    fn insert_registration(&mut self, prefix: String, fs: Box<dyn FileSystem>) -> Result<FsId> {
         if fs.metadata(fs.root())?.kind != NodeKind::Directory {
             return Err(FsError::NotDirectory.into());
         }
@@ -169,10 +161,65 @@ impl Vfs {
             .ok_or(VfsError::IdentifierExhausted)?;
 
         let id = FsId(self.next_id);
-        self.registrations.insert(id, Registration { prefix, fs });
+        self.registrations.insert(
+            id,
+            Registration {
+                prefix: prefix.clone(),
+                fs,
+            },
+        );
+        self.mounts.entry(prefix).or_default().push(id);
         self.next_id = next;
 
         Ok(id)
+    }
+
+    /// Registers FS under `prefix`, which must be absolute and not yet mounted.
+    pub fn register(&mut self, prefix: &str, fs: Box<dyn FileSystem>) -> Result<FsId> {
+        let prefix = Path::parse(prefix)?.name;
+
+        if self.mounts.contains_key(&prefix) {
+            return Err(VfsError::PrefixAlreadyRegistered);
+        }
+
+        self.insert_registration(prefix, fs)
+    }
+
+    /// Mounts FS on top of the mount stack for `prefix`.
+    pub fn mount_over(&mut self, prefix: &str, fs: Box<dyn FileSystem>) -> Result<FsId> {
+        let prefix = Path::parse(prefix)?.name;
+        self.insert_registration(prefix, fs)
+    }
+
+    /// Unmounts the top filesystem from the mount stack for `prefix`.
+    pub fn unmount(&mut self, prefix: &str) -> Result<FsId> {
+        let prefix = Path::parse(prefix)?.name;
+        let id = self
+            .mounts
+            .get(&prefix)
+            .and_then(|stack| stack.last().copied())
+            .ok_or(VfsError::NotMounted)?;
+
+        self.unregister(id)?;
+        Ok(id)
+    }
+
+    /// Returns filesystem IDs mounted at `prefix` from bottom to top.
+    pub fn mount_stack(&self, prefix: &str) -> Result<Vec<FsId>> {
+        let prefix = Path::parse(prefix)?.name;
+        Ok(self.mounts.get(&prefix).cloned().unwrap_or_default())
+    }
+
+    /// Returns whether `id` is currently the active (top) mount for its prefix.
+    pub fn is_active_mount(&self, id: FsId) -> bool {
+        let Some(entry) = self.registrations.get(&id) else {
+            return false;
+        };
+        self.mounts
+            .get(&entry.prefix)
+            .and_then(|stack| stack.last())
+            .copied()
+            == Some(id)
     }
 
     /// Lists registered filesystems and their prefixes in registration order.
@@ -190,31 +237,42 @@ impl Vfs {
         if self.open_files.values().any(|file| file.fs_id == id) {
             return Err(VfsError::Busy);
         }
-
-        self.registrations
+        
+        let removed = self
+            .registrations
             .remove(&id)
-            .map(|_| ())
-            .ok_or(VfsError::UnknownFileSystem)
+            .ok_or(VfsError::UnknownFileSystem)?;
+
+        if let Some(stack) = self.mounts.get_mut(&removed.prefix) {
+            stack.retain(|&entry_id| entry_id != id);
+            if stack.is_empty() {
+                self.mounts.remove(&removed.prefix);
+            }
+        }
+
+        Ok(())
     }
 
     fn match_mount_id(&self, path: &str) -> Result<(FsId, usize)> {
-        self.registrations
+        self.mounts
             .iter()
-            .filter(|(_, entry)| {
-                entry.prefix == "/"
-                    || path == entry.prefix
-                    || path
-                        .strip_prefix(entry.prefix.as_str())
-                        .is_some_and(|tail| tail.starts_with('/'))
+            .filter(|(prefix, stack)| {
+                !stack.is_empty()
+                    && (prefix.as_str() == "/"
+                        || path == prefix.as_str()
+                        || path
+                            .strip_prefix(prefix.as_str())
+                            .is_some_and(|tail| tail.starts_with('/')))
             })
-            .max_by_key(|(_, entry)| entry.prefix.len())
-            .map(|(&id, entry)| {
-                let depth = if entry.prefix == "/" {
+            .max_by_key(|(prefix, _)| prefix.len())
+            .and_then(|(prefix, stack)| {
+                let id = *stack.last()?;
+                let depth = if prefix == "/" {
                     0
                 } else {
-                    entry.prefix.split('/').filter(|p| !p.is_empty()).count()
+                    prefix.split('/').filter(|p| !p.is_empty()).count()
                 };
-                (id, depth)
+                Some((id, depth))
             })
             .ok_or_else(|| FsError::NotFound.into())
     }
