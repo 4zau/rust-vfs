@@ -436,3 +436,58 @@ fn resolves_relative_absolute_cross_fs_and_cyclic_symlinks() {
     );
     assert_eq!(vfs.read_link("/loop_a").unwrap(), "loop_b");
 }
+
+#[test]
+fn symlink_trailing_slash_requires_directory_target() {
+    let mut entries = BTreeMap::new();
+    entries.insert(String::from("file"), (NodeId::new(1), NodeKind::File, "hi"));
+    entries.insert(String::from("dir"), (NodeId::new(2), NodeKind::Directory, ""));
+    entries.insert(
+        String::from("file_slash"),
+        (NodeId::new(3), NodeKind::Symlink, "file/"),
+    );
+    entries.insert(
+        String::from("file_dot"),
+        (NodeId::new(4), NodeKind::Symlink, "file/."),
+    );
+    entries.insert(
+        String::from("file_dot_slash"),
+        (NodeId::new(5), NodeKind::Symlink, "file/./"),
+    );
+    entries.insert(
+        String::from("dir_slash"),
+        (NodeId::new(6), NodeKind::Symlink, "dir/"),
+    );
+    entries.insert(
+        String::from("rel_file"),
+        (NodeId::new(7), NodeKind::Symlink, "file"),
+    );
+    entries.insert(
+        String::from("chain_slash"),
+        (NodeId::new(8), NodeKind::Symlink, "rel_file/"),
+    );
+
+    let mut vfs = Vfs::new();
+    vfs.register("/", Box::new(SymlinkFs { entries })).unwrap();
+
+    for path in ["/file_slash", "/file_dot", "/file_dot_slash", "/chain_slash"] {
+        assert_eq!(
+            vfs.metadata(path),
+            Err(VfsError::Fs(FsError::NotDirectory)),
+            "path: {path}"
+        );
+        assert_eq!(
+            vfs.open(path),
+            Err(VfsError::Fs(FsError::NotDirectory)),
+            "path: {path}"
+        );
+        assert_eq!(
+            vfs.symlink_metadata(path).unwrap().kind,
+            NodeKind::Symlink,
+            "path: {path}"
+        );
+    }
+
+    assert_eq!(vfs.read_link("/file_slash").unwrap(), "file/");
+    assert_eq!(vfs.metadata("/dir_slash").unwrap().kind, NodeKind::Directory);
+}
