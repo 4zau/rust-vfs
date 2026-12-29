@@ -119,17 +119,19 @@ fn format_path(components: &[String]) -> String {
     out
 }
 
-fn push_front_components(pending: &mut VecDeque<String>, target: &str) -> Result<()> {
+fn push_front_components(pending: &mut VecDeque<String>, target: &str) -> Result<bool> {
     if target.is_empty() || target.contains('\0') {
         return Err(VfsError::InvalidPath);
     }
+    let requires_directory =
+        target.ends_with('/') || matches!(target.rsplit('/').next(), Some("."));
     for part in target
         .rsplit('/')
         .filter(|part| !part.is_empty() && *part != ".")
     {
         pending.push_front(String::from(part));
     }
-    Ok(())
+    Ok(requires_directory)
 }
 
 struct Registration {
@@ -290,6 +292,7 @@ impl Vfs {
             .map(String::from)
             .collect();
         let mut symlink_depth = 0usize;
+        let mut require_directory = false;
 
         let (mut fs_id, prefix_depth) = self.match_mount_id(&path.name)?;
         for _ in 0..prefix_depth {
@@ -337,17 +340,21 @@ impl Vfs {
             let next_node = fs.lookup(node, &component)?;
             let next_meta = fs.metadata(next_node)?;
             let should_follow =
-                next_meta.kind == NodeKind::Symlink && (!pending.is_empty() || follow_last);
+                next_meta.kind == NodeKind::Symlink && (!pending.is_empty() || follow_last || require_directory);
 
             if should_follow {
                 symlink_depth += 1;
                 if symlink_depth > MAX_SYMLINK_DEPTH {
                     return Err(FsError::TooManySymlinks.into());
                 }
+                let was_last = pending.is_empty();
                 let target = fs.read_link(next_node)?;
                 if target.starts_with('/') {
                     resolved.clear();
-                    push_front_components(&mut pending, &target)?;
+                    let target_requires_dir = push_front_components(&mut pending, &target)?;
+                    if was_last {
+                        require_directory |= target_requires_dir;
+                    }
 
                     let leading: Vec<String> = pending
                         .iter()
@@ -370,7 +377,10 @@ impl Vfs {
                         }
                     }
                 } else {
-                    push_front_components(&mut pending, &target)?;
+                    let target_requires_dir = push_front_components(&mut pending, &target)?;
+                    if was_last {
+                        require_directory |= target_requires_dir;
+                    }
                 }
                 continue;
             }
@@ -379,6 +389,10 @@ impl Vfs {
             node = next_node;
         }
 
+        if require_directory && fs.metadata(node)?.kind != NodeKind::Directory {
+            return Err(FsError::NotDirectory.into());
+        }
+        
         Ok((fs_id, fs, node))
     }
 
